@@ -150,6 +150,11 @@ class TerminalScreen {
     private var recordingPendingCR = false
 
     private func recordText(_ text: String) {
+        // Only maintain the line buffer while a recording is actually active.
+        // This runs once per printed scalar; doing it unconditionally pegged a
+        // core on full-screen TUIs (htop/btop/vim), which redraw via cursor
+        // addressing and emit no LF, so the buffer never flushed and kept growing.
+        guard recordingHandle != nil else { return }
         if recordingPendingCR {
             recordingLineBuffer = ""
             recordingPendingCR = false
@@ -157,8 +162,12 @@ class TerminalScreen {
         recordingLineBuffer += text
         // Guard against unbounded growth when the shell emits a very long line
         // without a newline (e.g. progress bars, hex dumps without LF).
-        if recordingLineBuffer.count > 16384 {
-            recordingLineBuffer = String(recordingLineBuffer.suffix(16384))
+        // `String.count`/`.suffix` walk grapheme clusters (O(n)); per scalar that
+        // is O(n²) on a long no-LF line. `utf8.count` is O(1); trim with
+        // hysteresis over the cheaper scalar view so the hot path stays O(1)
+        // amortized.
+        if recordingLineBuffer.utf8.count > 32768 {
+            recordingLineBuffer = String(recordingLineBuffer.unicodeScalars.suffix(16384))
         }
     }
 

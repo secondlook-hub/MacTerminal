@@ -61,8 +61,8 @@ struct ContentView: View {
     @State private var targetFolderID: UUID?
     @State private var showingAddCommandSheet = false
     @State private var editingCommand: CommandItem?
-    @AppStorage("showDirectoryTree") private var showDirectoryTree = false
-    @StateObject private var directoryTreeModel = DirectoryTreeModel()
+    @AppStorage("showSFTP") private var showSFTP = false
+    @StateObject private var sftpModel = SFTPBrowserModel()
 
     // Pulled out of the body's modifier chain: as an inline ternary it pushed
     // the (already large) body over the Swift type-checker's time limit.
@@ -88,22 +88,14 @@ struct ContentView: View {
                     TabBarView(tabManager: tabManager)
                     TerminalDetailHost(tabManager: tabManager)
                 }
-                if showDirectoryTree {
-                    DirectoryTreeView(
-                        model: directoryTreeModel,
-                        onChangeDirectory: { path in
-                            changeDirectory(to: path)
-                        }
-                    )
-                    .frame(minWidth: 180, idealWidth: 220, maxWidth: 400)
+                if showSFTP {
+                    SFTPBrowserView(model: sftpModel)
+                        .frame(minWidth: 180, idealWidth: 240, maxWidth: 420)
                 }
             }
         }
         .onChange(of: tabManager.selectedTabID) { _ in
-            setupDirectoryTracking()
-        }
-        .onChange(of: tabManager.selectedTab?.focusedPaneID) { _ in
-            setupDirectoryTracking()
+            sftpModel.attach(tabManager.selectedTab)
         }
         .preferredColorScheme(themeManager.colorScheme)
         .focusedSceneValue(\.terminalScreen, tabManager.selectedTab?.screen)
@@ -113,7 +105,13 @@ struct ContentView: View {
         .focusedSceneValue(\.showTimestamp, focusedShowTimestamp)
         .navigationTitle(tabManager.selectedTab?.windowTitle ?? "MacTerminal")
         .onAppear {
-            setupDirectoryTracking()
+            // One-time migration from the old local Directory Tree toggle.
+            let defaults = UserDefaults.standard
+            if defaults.object(forKey: "showSFTP") == nil,
+               defaults.bool(forKey: "showDirectoryTree") {
+                showSFTP = true
+            }
+            sftpModel.attach(tabManager.selectedTab)
             DispatchQueue.main.async {
                 WindowManager.shared.register(tabManager, window: NSApp.keyWindow)
             }
@@ -167,6 +165,9 @@ struct ContentView: View {
 
     private func connectToHost(_ bookmark: SSHBookmark) {
         let tab = tabManager.addTab(title: bookmark.name)
+        // Record the connection so the SFTP browser can open a companion session.
+        tab.bookmark = bookmark
+        sftpModel.attach(tab)
 
         if !bookmark.password.isEmpty {
             tab.terminal.pendingPassword = bookmark.password
@@ -202,29 +203,4 @@ struct ContentView: View {
         return nil
     }
 
-    private func setupDirectoryTracking() {
-        guard let tab = tabManager.selectedTab else { return }
-        for pane in tab.rootNode.node.allPanes() {
-            pane.screen.onDirectoryChange = { [weak directoryTreeModel] dir in
-                DispatchQueue.main.async {
-                    directoryTreeModel?.directoryChanged(dir)
-                }
-            }
-        }
-        if directoryTreeModel.rootItems.isEmpty {
-            let dir = tab.screen.currentDirectory ?? NSHomeDirectory()
-            directoryTreeModel.navigateTo(path: dir)
-        }
-    }
-
-    private func changeDirectory(to path: String) {
-        guard let tab = tabManager.selectedTab else { return }
-        let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
-        tab.terminal.write("cd '\(escaped)'\r")
-        DispatchQueue.main.async {
-            if let drawView: TerminalDrawView = Self.findSubview(in: NSApp.keyWindow?.contentView) {
-                drawView.window?.makeFirstResponder(drawView)
-            }
-        }
-    }
 }

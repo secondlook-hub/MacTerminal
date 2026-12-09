@@ -37,8 +37,8 @@ A native macOS terminal emulator built with SwiftUI + AppKit.
 - **Process Group Cleanup** — Tab close kills entire process group (shell + SSH + child processes)
 - **Hidden Input Protection** — Non-echoed input (passwords, etc.) is not displayed in tab titles
 - **Working Directory** — Starts in home directory; new tabs inherit current directory
-- **Directory Tree** — Right-side panel showing filesystem tree from root; auto-refreshes and highlights on `cd`; double-click to change directory (View > Directory Tree)
-- **Shell Integration** — Built-in zsh shell integration automatically reports current directory via OSC 7; directory tree highlights and scrolls to current directory on `cd`
+- **SFTP File Browser** — Right-side panel browsing the local filesystem, or the remote host's filesystem over SFTP when connected to an SSH bookmark; drag files in to upload (View > SFTP)
+- **Shell Integration** — Built-in zsh shell integration automatically reports current directory via OSC 7
 - **Connection Double-Click** — Double-click SSH bookmarks to connect instantly
 - **List Deselect** — Click empty area in connections/commands list to clear selection
 - **Independent Terminal Identity** — Uses own `TERM_PROGRAM` identifier to prevent macOS from launching the default Terminal.app
@@ -78,6 +78,10 @@ A native macOS terminal emulator built with SwiftUI + AppKit.
 - **Readable Timestamps + Reliable Toggle** — The line-number and timestamp gutters now take their color from the terminal's own text color instead of the theme's status-bar color, so they stay legible under a custom background (e.g. a black background chosen under the light theme, where the timestamp used to vanish). The View > Show Timestamp checkmark now updates immediately when toggled per tab
 - **Text Adapts to a Custom Background** — Picking a custom background color alone no longer leaves the body text, line numbers, and timestamps unreadable. When you haven't set your own text color, the default text and the gutters now follow the background's brightness — dark text on a light background, light text on a dark one — so a black (or bright cyan) background stays readable instead of showing near-invisible text. Setting an explicit text color still overrides this and is respected as-is
 - **Line Numbers & Timestamps Actually Take Their Color** — The gutter now paints in its computed color instead of always black-on-black. Its cached Core Text lines carried no foreground attribute, so `CTLineDraw` ignored the fill color set for them and fell back to black — invisible on a dark background no matter how the gutter color was computed. The lines now opt into the context's fill color, so the readable color derived from the background finally reaches the screen
+- **SFTP File Browser** — The side panel is now a remote file browser. Connect to an SSH bookmark and a companion `/usr/bin/sftp` session opens to the same host, listing its filesystem; drag files onto the panel to upload them. It reuses the terminal's stored-password auto-answer, so the companion session authenticates without a second prompt. A local session browses the local filesystem as before. Replaces the old local-only Directory Tree (existing `showDirectoryTree` preference migrates automatically)
+- **SSH Auto-Password for Typed Commands** — The stored password now also auto-fills when you type an `ssh user@host` command yourself, not only when connecting from the sidebar. The typed line is parsed for its destination host (handling `-p`, `-l`, `user@`, IPv6 literals, and `ssh://` forms) and matched against your bookmarks by host — and by username when one is given, so a non-matching user is never sent someone else's password
+- **Safer Password Auto-Fill** — Prompt detection now matches only a password/passphrase prompt sitting at the very end of the output, so an unrelated "password:" that merely scrolled past (a banner, a log line) no longer triggers a send. An armed password also expires after 30 seconds: a key-based login that never shows a prompt can't leave the password armed to be sent later to an unrelated prompt such as a remote `sudo`
+- **No Runaway CPU on Full-Screen TUIs** — Running htop/btop/vim/watch — any full-screen program that redraws via cursor moves and never emits a newline — no longer pegs a CPU core. The per-line recording buffer was rebuilt with O(n) grapheme-cluster scans (`String.count`/`suffix`) on every single character, turning one long no-newline line into O(n²) work; it now runs only while a recording is active and bounds itself with O(1) length checks
 
 ## Screenshots
 
@@ -137,7 +141,10 @@ MacTerminal/
 ├── Models/
 │   ├── SplitNode.swift           # Split view tree model (pane / split node)
 │   ├── SSHBookmark.swift         # SSH connection data model
-│   ├── SSHBookmarkStore.swift    # Tree-based bookmark persistence
+│   ├── SSHBookmarkStore.swift    # Tree-based bookmark persistence; ssh-command host parser
+│   ├── RemoteFile.swift          # SFTP remote file entry model
+│   ├── SFTPService.swift         # Drives /usr/bin/sftp over a PTY
+│   ├── SFTPBrowserModel.swift    # SFTP browser state (local + remote listings)
 │   ├── SidebarItem.swift         # Tree node (folder / bookmark leaf)
 │   ├── CommandItem.swift         # Saved commands model & persistence
 │   ├── ThemeManager.swift        # Theme management (Dark/Gray/Light)
@@ -154,7 +161,7 @@ MacTerminal/
     ├── SidebarView.swift         # Tabbed sidebar (Connections + Commands)
     ├── SSHBookmarkEditView.swift # Bookmark add/edit form
     ├── CommandEditView.swift     # Command add/edit form
-    ├── DirectoryTreeView.swift   # Directory tree panel
+    ├── SFTPBrowserView.swift     # SFTP / local file browser panel
     ├── NSTextAlignmentModifier.swift # NSTextField alignment helper
     ├── TabBarView.swift          # Tab bar with drag reordering
     ├── TerminalView.swift        # NSViewRepresentable terminal bridge

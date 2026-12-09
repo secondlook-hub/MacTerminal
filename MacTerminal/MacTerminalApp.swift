@@ -33,7 +33,7 @@ struct MacTerminalApp: App {
     @AppStorage("showLineNumber") var showLineNumber = false
     @AppStorage("showTimestamp") var showTimestamp = false
     @AppStorage("textWrap") var textWrap = true
-    @AppStorage("showDirectoryTree") var showDirectoryTree = false
+    @AppStorage("showSFTP") var showSFTP = false
 
     init() {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -99,6 +99,13 @@ struct MacTerminalApp: App {
                 .environmentObject(bookmarkStore)
                 .environmentObject(commandStore)
                 .environmentObject(updateChecker)
+                .onAppear {
+                    // Let any terminal pane resolve a stored password for a host
+                    // typed as an `ssh` command (sidebar connects set it directly).
+                    SSHPasswordResolver.lookup = { [bookmarkStore] host, username in
+                        bookmarkStore.matchingBookmark(host: host, username: username)?.password
+                    }
+                }
         }
         .defaultSize(width: 1100, height: 650)
         .commands {
@@ -216,7 +223,7 @@ struct MacTerminalApp: App {
                 }
                 .keyboardShortcut("y", modifiers: .command)
                 Divider()
-                Toggle("Directory Tree", isOn: $showDirectoryTree)
+                Toggle("SFTP", isOn: $showSFTP)
                 Divider()
                 Menu("Theme") {
                     ForEach(Theme.allCases, id: \.self) { theme in

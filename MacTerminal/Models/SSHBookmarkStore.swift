@@ -1,5 +1,94 @@
 import Foundation
 
+/// App-wide hook letting a terminal pane resolve a stored password for a host
+/// typed as an `ssh` command, without the pane needing a reference to the
+/// (view-owned) bookmark store. Registered once at launch.
+enum SSHPasswordResolver {
+    /// (host, username?) -> stored password, or nil if none should be sent.
+    static var lookup: ((_ host: String, _ username: String?) -> String?)?
+}
+
+/// Extracts the destination of a typed `ssh` command line. Best-effort: it only
+/// needs the host (and optionally the user) to match a bookmark; the remote
+/// command and most options are ignored.
+enum SSHCommandParser {
+    struct Target: Equatable {
+        var host: String
+        var username: String?
+        var port: Int?
+    }
+
+    /// OpenSSH options that consume a following argument.
+    private static let optionsWithArg: Set<Character> =
+        ["B", "b", "c", "D", "E", "e", "F", "I", "i", "J", "L", "l", "m", "O", "o", "p", "Q", "R", "S", "W", "w"]
+
+    static func parse(_ commandLine: String) -> Target? {
+        let tokens = commandLine
+            .split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .map(String.init)
+        guard let first = tokens.first else { return nil }
+        // Accept `ssh` or `/usr/bin/ssh`, but not scp/sftp/others.
+        let cmdName = first.split(separator: "/").last.map(String.init) ?? first
+        guard cmdName == "ssh" else { return nil }
+
+        var username: String?
+        var port: Int?
+        var host: String?
+
+        var i = 1
+        while i < tokens.count {
+            let tok = tokens[i]
+            if tok == "--" { i += 1; continue }
+            if tok.hasPrefix("-"), tok.count >= 2 {
+                let flag = tok[tok.index(tok.startIndex, offsetBy: 1)]
+                if optionsWithArg.contains(flag) {
+                    let attached = String(tok.dropFirst(2))
+                    var argValue: String?
+                    if !attached.isEmpty {
+                        argValue = attached
+                    } else if i + 1 < tokens.count {
+                        argValue = tokens[i + 1]
+                        i += 1
+                    }
+                    if let v = argValue {
+                        if flag == "l" { username = v }
+                        else if flag == "p" { port = Int(v) }
+                    }
+                }
+                i += 1
+                continue
+            }
+            host = tok   // first non-option token is the destination
+            break
+        }
+
+        guard var dest = host else { return nil }
+
+        var isURI = false
+        if dest.hasPrefix("ssh://") {
+            dest = String(dest.dropFirst("ssh://".count))
+            isURI = true
+        }
+        if let at = dest.lastIndex(of: "@") {
+            let u = String(dest[dest.startIndex..<at])
+            if !u.isEmpty { username = u }
+            dest = String(dest[dest.index(after: at)...])
+        }
+        // host:port only in the ssh:// URI form (plain ssh uses -p); skip IPv6.
+        if isURI, !dest.hasPrefix("["), let colon = dest.lastIndex(of: ":"),
+           dest.index(after: colon) != dest.endIndex,
+           dest[dest.index(after: colon)...].allSatisfy(\.isNumber) {
+            port = Int(dest[dest.index(after: colon)...]) ?? port
+            dest = String(dest[dest.startIndex..<colon])
+        }
+        if dest.hasPrefix("["), dest.hasSuffix("]") {
+            dest = String(dest.dropFirst().dropLast())   // IPv6 literal
+        }
+        guard !dest.isEmpty else { return nil }
+        return Target(host: dest, username: username, port: port)
+    }
+}
+
 class SSHBookmarkStore: ObservableObject {
     @Published var rootItems: [SidebarItem] = []
 
@@ -211,6 +300,24 @@ class SSHBookmarkStore: ObservableObject {
             }
         }
         return false
+    }
+
+    /// Finds a bookmark whose host matches `host` (case-insensitive) and that has
+    /// a stored password, for auto-filling a typed `ssh` command. When a username
+    /// was given, an exact username match wins; otherwise a host entry with no
+    /// pinned username is accepted. Returns nil rather than guess a wrong user's
+    /// password.
+    func matchingBookmark(host: String, username: String?) -> SSHBookmark? {
+        let host = host.lowercased()
+        let candidates = bookmarks.filter {
+            $0.host.lowercased() == host && !$0.password.isEmpty
+        }
+        guard !candidates.isEmpty else { return nil }
+        if let username = username, !username.isEmpty {
+            return candidates.first { $0.username == username }
+                ?? candidates.first { $0.username.isEmpty }
+        }
+        return candidates.first
     }
 
     func findBookmark(byID id: UUID?) -> SSHBookmark? {

@@ -31,6 +31,14 @@ class TerminalTab: Identifiable, ObservableObject {
     var onHasUpdateChange: ((Bool) -> Void)?
     let rootNode: SplitNodeRef
 
+    /// The SSH bookmark this tab was opened from, if any. Local shell tabs leave
+    /// this nil. Drives the SFTP browser: it needs the host/port/credentials to
+    /// spin up a companion `sftp` session against the same server.
+    var bookmark: SSHBookmark?
+    /// Lazily-created SFTP session bound to this tab's remote host. Created on
+    /// first use by the SFTP browser, torn down when the tab closes.
+    var sftp: SFTPService?
+
     var terminal: PseudoTerminal { focusedPane.terminal }
     var screen: TerminalScreen { focusedPane.screen }
 
@@ -133,6 +141,10 @@ class TerminalTab: Identifiable, ObservableObject {
         for pane in rootNode.node.allPanes() {
             pane.terminal.stop()
         }
+        if let svc = sftp {
+            Task { @MainActor in svc.disconnect() }
+        }
+        sftp = nil
     }
 
     func startRecording(url: URL) {

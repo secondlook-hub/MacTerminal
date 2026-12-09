@@ -36,12 +36,32 @@ class PseudoTerminal: ObservableObject {
     /// Password to auto-send when an SSH password prompt is detected (one-shot).
     /// Set from main thread, consumed from readQueue.
     private var _pendingPassword: String?
+    /// Monotonic deadline (systemUptime) after which an armed password is
+    /// discarded. Without it, key-based auth (which never shows a password
+    /// prompt) would leave the password armed indefinitely and it could later
+    /// be sent to an unrelated prompt (e.g. a remote `sudo`).
+    private var _pendingPasswordDeadline: TimeInterval = 0
+    private static let pendingPasswordTTL: TimeInterval = 30
     var pendingPassword: String? {
         get { readQueue.sync { _pendingPassword } }
-        set { readQueue.sync { _pendingPassword = newValue } }
+        set {
+            readQueue.sync {
+                _pendingPassword = newValue
+                _pendingPasswordDeadline = (newValue == nil)
+                    ? 0 : ProcessInfo.processInfo.systemUptime + Self.pendingPasswordTTL
+                passwordBuffer = ""
+            }
+        }
     }
     /// Buffer accumulating recent output for prompt detection (accessed only from readQueue).
     private var passwordBuffer = ""
+
+    /// Matches a password/passphrase prompt only when it sits at the END of the
+    /// accumulated output (what a program prints right before blocking on input).
+    /// Anchoring to the end avoids firing on an unrelated "password:" that merely
+    /// scrolled by earlier (a login banner, `git log`, etc.).
+    private static let passwordPromptRegex = try! NSRegularExpression(
+        pattern: "(?i)(password|passphrase)[^:\\n]*:\\s*$", options: [])
 
     /// Shell integration directory for OSC 7 support (created once lazily)
     private static let shellIntegrationDir: String = {
@@ -116,6 +136,41 @@ class PseudoTerminal: ObservableObject {
         }
     }
 
+    /// Launch an arbitrary executable in a PTY (no shell integration). Used by the
+    /// SFTP browser to drive `/usr/bin/sftp`, reusing this class's read pump and
+    /// password auto-answer (`pendingPassword`) while its output is routed to a
+    /// parser via `onOutput` rather than a terminal screen.
+    func startProcess(path: String, arguments: [String], workingDirectory: String? = nil) {
+        if isRunning { stop() }
+
+        var master: Int32 = 0
+        var ws = winsize(ws_row: 25, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)
+
+        let pid = forkpty(&master, nil, nil, &ws)
+
+        if pid == 0 {
+            // Child process
+            let dir = workingDirectory ?? NSHomeDirectory()
+            chdir(dir)
+
+            setenv("TERM", "xterm-256color", 1)
+            setenv("LANG", "en_US.UTF-8", 1)
+            setenv("LC_ALL", "en_US.UTF-8", 1)
+
+            var args: [UnsafeMutablePointer<CChar>?] = [strdup(path)]
+            args.append(contentsOf: arguments.map { strdup($0) })
+            args.append(nil)
+            execv(path, &args)
+            _exit(1)
+        } else if pid > 0 {
+            self.masterFD = master
+            self.childPID = pid
+            startReading()
+        } else {
+            print("forkpty failed: \(String(cString: strerror(errno)))")
+        }
+    }
+
     private func startReading() {
         let fd = masterFD
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: readQueue)
@@ -136,19 +191,27 @@ class PseudoTerminal: ObservableObject {
                 let (complete, remainder) = Self.splitUTF8(data)
                 self.utf8Remainder = remainder
 
-                // Auto-password: detect SSH password prompt and send stored password
-                if let password = self._pendingPassword,
-                   let text = String(data: complete, encoding: .utf8) {
-                    self.passwordBuffer += text
-                    // Keep buffer from growing unbounded (last 256 chars is enough)
-                    if self.passwordBuffer.count > 256 {
-                        self.passwordBuffer = String(self.passwordBuffer.suffix(256))
-                    }
-                    if self.passwordBuffer.range(of: "password:", options: .caseInsensitive) != nil {
-                        let payload = password + "\r"
+                // Auto-password: detect an SSH password prompt and send the stored password.
+                if let password = self._pendingPassword {
+                    if ProcessInfo.processInfo.systemUptime > self._pendingPasswordDeadline {
+                        // Armed too long without a prompt (e.g. key-based auth
+                        // succeeded). Disarm so it is never sent to a later,
+                        // unrelated prompt.
                         self._pendingPassword = nil
                         self.passwordBuffer = ""
-                        self.writeData(Data(payload.utf8))
+                    } else if let text = String(data: complete, encoding: .utf8) {
+                        self.passwordBuffer += text
+                        // Keep buffer from growing unbounded (last 256 chars is enough).
+                        if self.passwordBuffer.utf8.count > 256 {
+                            self.passwordBuffer = String(self.passwordBuffer.unicodeScalars.suffix(256))
+                        }
+                        let range = NSRange(self.passwordBuffer.startIndex..., in: self.passwordBuffer)
+                        if Self.passwordPromptRegex.firstMatch(in: self.passwordBuffer, range: range) != nil {
+                            let payload = password + "\r"
+                            self._pendingPassword = nil
+                            self.passwordBuffer = ""
+                            self.writeData(Data(payload.utf8))
+                        }
                     }
                 }
 
@@ -274,6 +337,7 @@ class PseudoTerminal: ObservableObject {
             utf8Remainder = Data()
             passwordBuffer = ""
             _pendingPassword = nil
+            _pendingPasswordDeadline = 0
             pendingOutput = Data()
             flushScheduled = false
         }

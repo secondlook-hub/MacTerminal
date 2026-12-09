@@ -29,7 +29,10 @@
 		AA000000000000000000003E /* CommandItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000003C /* CommandItem.swift */; };
 		AA000000000000000000003F /* CommandEditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000003D /* CommandEditView.swift */; };
 		AA0000000000000000000065 /* NSTextAlignmentModifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000064 /* NSTextAlignmentModifier.swift */; };
-		AA0000000000000000000081 /* DirectoryTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000080 /* DirectoryTreeView.swift */; };
+		AA00000000000000000000A1 /* RemoteFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A0 /* RemoteFile.swift */; };
+		AA00000000000000000000A3 /* SFTPService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A2 /* SFTPService.swift */; };
+		AA00000000000000000000A5 /* SFTPBrowserModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A4 /* SFTPBrowserModel.swift */; };
+		AA00000000000000000000A7 /* SFTPBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A6 /* SFTPBrowserView.swift */; };
 		AA0000000000000000000041 /* ThemeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000042 /* ThemeManager.swift */; };
 		AA0000000000000000000044 /* SettingsExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000043 /* SettingsExporter.swift */; };
 		AA0000000000000000000090 /* InputHistoryManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000091 /* InputHistoryManager.swift */; };
@@ -64,7 +67,10 @@
 		AA0000000000000000000042 /* ThemeManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeManager.swift; sourceTree = "<group>"; };
 		AA0000000000000000000043 /* SettingsExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsExporter.swift; sourceTree = "<group>"; };
 		AA0000000000000000000064 /* NSTextAlignmentModifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSTextAlignmentModifier.swift; sourceTree = "<group>"; };
-		AA0000000000000000000080 /* DirectoryTreeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryTreeView.swift; sourceTree = "<group>"; };
+		AA00000000000000000000A0 /* RemoteFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFile.swift; sourceTree = "<group>"; };
+		AA00000000000000000000A2 /* SFTPService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPService.swift; sourceTree = "<group>"; };
+		AA00000000000000000000A4 /* SFTPBrowserModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPBrowserModel.swift; sourceTree = "<group>"; };
+		AA00000000000000000000A6 /* SFTPBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPBrowserView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000091 /* InputHistoryManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputHistoryManager.swift; sourceTree = "<group>"; };
 		AA0000000000000000000093 /* InputHistoryPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputHistoryPanel.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -114,7 +120,7 @@
 				AA000000000000000000002E /* DetachedWindowContent.swift */,
 				AA000000000000000000003D /* CommandEditView.swift */,
 				AA0000000000000000000064 /* NSTextAlignmentModifier.swift */,
-				AA0000000000000000000080 /* DirectoryTreeView.swift */,
+				AA00000000000000000000A6 /* SFTPBrowserView.swift */,
 				AA0000000000000000000093 /* InputHistoryPanel.swift */,
 			);
 			path = Views;
@@ -135,6 +141,9 @@
 				AA0000000000000000000042 /* ThemeManager.swift */,
 				AA0000000000000000000043 /* SettingsExporter.swift */,
 				AA0000000000000000000091 /* InputHistoryManager.swift */,
+				AA00000000000000000000A0 /* RemoteFile.swift */,
+				AA00000000000000000000A2 /* SFTPService.swift */,
+				AA00000000000000000000A4 /* SFTPBrowserModel.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -246,7 +255,10 @@
 				AA000000000000000000003E /* CommandItem.swift in Sources */,
 				AA000000000000000000003F /* CommandEditView.swift in Sources */,
 				AA0000000000000000000065 /* NSTextAlignmentModifier.swift in Sources */,
-				AA0000000000000000000081 /* DirectoryTreeView.swift in Sources */,
+				AA00000000000000000000A1 /* RemoteFile.swift in Sources */,
+				AA00000000000000000000A3 /* SFTPService.swift in Sources */,
+				AA00000000000000000000A5 /* SFTPBrowserModel.swift in Sources */,
+				AA00000000000000000000A7 /* SFTPBrowserView.swift in Sources */,
 				AA0000000000000000000041 /* ThemeManager.swift in Sources */,
 				AA0000000000000000000044 /* SettingsExporter.swift in Sources */,
 				AA0000000000000000000090 /* InputHistoryManager.swift in Sources */,
@@ -400,7 +412,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 5.8;
+				MARKETING_VERSION = 5.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.macterminal.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -432,7 +444,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 5.8;
+				MARKETING_VERSION = 5.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.macterminal.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
