@@ -168,17 +168,34 @@ final class SFTPService {
 
     // MARK: - Parsing
 
+    /// Split text into lines on LF, CR, or CRLF. This works at the Unicode-scalar
+    /// level on purpose: Swift treats a CRLF pair as a SINGLE `Character`, so a
+    /// Character-based `split`/`firstIndex` on `"\n"`/`"\r"` never fires on the
+    /// CRLF line endings a PTY emits — which silently collapses every sftp reply
+    /// into one unparseable blob.
+    private static func splitLines(_ text: String) -> [String] {
+        text.unicodeScalars
+            .split(omittingEmptySubsequences: true, whereSeparator: { $0 == "\n" || $0 == "\r" })
+            .map { String(String.UnicodeScalarView($0)) }
+    }
+
     /// The PTY echoes the command we typed back as the first line; drop it.
     private static func stripEchoedCommand(_ body: String) -> String {
-        guard let nl = body.firstIndex(where: { $0 == "\n" || $0 == "\r" }) else { return body }
-        return String(body[body.index(after: nl)...])
+        let scalars = Array(body.unicodeScalars)
+        guard let nl = scalars.firstIndex(where: { $0 == "\n" || $0 == "\r" }) else { return body }
+        // A CRLF pair is two scalars; skip the LF after a CR so we drop one line.
+        var start = scalars.index(after: nl)
+        if scalars[nl] == "\r", start < scalars.count, scalars[start] == "\n" {
+            start = scalars.index(after: start)
+        }
+        return String(String.UnicodeScalarView(scalars[start...]))
     }
 
     private static func parsePwd(_ out: String) -> String? {
         // `pwd` prints e.g. "Remote working directory: /home/user"
-        for line in out.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        for line in splitLines(out) {
             if let range = line.range(of: "directory: ") {
-                return String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                return String(line[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         return nil
@@ -187,8 +204,7 @@ final class SFTPService {
     /// Parse `ls -l`-style long listing into RemoteFile entries.
     static func parseListing(_ out: String, parent: String) -> [RemoteFile] {
         var files: [RemoteFile] = []
-        for rawLine in out.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-            let line = String(rawLine)
+        for line in splitLines(out) {
             if line.isEmpty || line.hasPrefix("total ") { continue }
             let first = line.first!
             // Long-format rows begin with the type char of the permission bits.
@@ -219,8 +235,8 @@ final class SFTPService {
 
     private static func checkForError(_ out: String) throws {
         // sftp reports failures on stderr as lines like "Couldn't ...", "not found".
-        for rawLine in out.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+        for rawLine in splitLines(out) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("Couldn't") || line.hasPrefix("remote ") && line.contains("No such")
                 || line.contains("Permission denied") || line.hasPrefix("Cannot ") {
                 throw SFTPError.commandFailed(line)
