@@ -38,10 +38,11 @@ class TerminalPane: Identifiable, ObservableObject {
         screen.onResponse = { [weak self] response in
             self?.terminal.write(response)
         }
-        // When the user types an `ssh host` command, arm the stored password for
-        // that host so the password prompt is answered automatically — the same
-        // mechanism the sidebar uses. Harmless for key-based hosts: the armed
-        // password times out (see PseudoTerminal) if no prompt appears.
+        // When the user types an `ssh`/`scp`/`sftp`/`rsync` command for a known
+        // host, arm the stored password so the password prompt is answered
+        // automatically — the same mechanism the sidebar uses. Harmless for
+        // key-based hosts: the armed password times out (see PseudoTerminal) if
+        // no prompt appears.
         screen.onCommandEntered = { [weak self] cmd in
             guard let self = self,
                   let target = SSHCommandParser.parse(cmd),

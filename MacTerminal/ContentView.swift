@@ -90,7 +90,7 @@ struct ContentView: View {
                 }
                 if showSFTP {
                     SFTPBrowserView(model: sftpModel)
-                        .frame(minWidth: 180, idealWidth: 240, maxWidth: 420)
+                        .frame(minWidth: 240, idealWidth: 320, maxWidth: 480)
                 }
             }
         }

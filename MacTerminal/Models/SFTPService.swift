@@ -110,6 +110,23 @@ final class SFTPService {
         try Self.checkForError(out)
     }
 
+    func remove(_ file: RemoteFile) async throws {
+        // rmdir only removes empty directories; that is intentionally the safe default.
+        let verb = file.isDirectory ? "rmdir" : "rm"
+        let out = try await run("\(verb) \(Self.quote(file.path))")
+        try Self.checkForError(out)
+    }
+
+    func makeDirectory(_ path: String) async throws {
+        let out = try await run("mkdir \(Self.quote(path))")
+        try Self.checkForError(out)
+    }
+
+    func rename(_ from: String, to: String) async throws {
+        let out = try await run("rename \(Self.quote(from)) \(Self.quote(to))")
+        try Self.checkForError(out)
+    }
+
     // MARK: - Command plumbing
 
     private func run(_ command: String) async throws -> String {
@@ -216,19 +233,32 @@ final class SFTPService {
             guard parts.count == 9 else { continue }
 
             let perms = String(parts[0])
+            let owner = String(parts[2])
+            let group = String(parts[3])
             let size = Int64(parts[4]) ?? 0
+            // Fields 5-7 are the date: "Dec  9 12:34" or "Nov 10  2024".
+            let modified = "\(parts[5]) \(parts[6]) \(parts[7])"
             var name = String(parts[8])
 
             let isSymlink = first == "l"
             if isSymlink, let arrow = name.range(of: " -> ") {
                 name = String(name[..<arrow.lowerBound])
             }
-            if name == "." || name == ".." { continue }
+            // Some servers (notably OpenSSH sftp, when `ls` is given a path
+            // argument) print the full path in the name column, e.g.
+            // "/home/ig/tomcat9". Reduce to the basename so joining with `parent`
+            // does not produce a doubled path like "/home/ig//home/ig/tomcat9".
+            if name.hasSuffix("/") { name.removeLast() }
+            if let slash = name.lastIndex(of: "/") {
+                name = String(name[name.index(after: slash)...])
+            }
+            if name == "." || name == ".." || name.isEmpty { continue }
 
             let isDir = first == "d"
             let path = joinPath(parent, name)
             files.append(RemoteFile(name: name, path: path, isDirectory: isDir,
-                                    isSymlink: isSymlink, size: size, permissions: perms))
+                                    isSymlink: isSymlink, size: size, permissions: perms,
+                                    owner: owner, group: group, modified: modified))
         }
         return files.sorted(by: <)
     }

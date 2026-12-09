@@ -8,9 +8,11 @@ enum SSHPasswordResolver {
     static var lookup: ((_ host: String, _ username: String?) -> String?)?
 }
 
-/// Extracts the destination of a typed `ssh` command line. Best-effort: it only
-/// needs the host (and optionally the user) to match a bookmark; the remote
-/// command and most options are ignored.
+/// Extracts the remote destination of a typed remote-access command line
+/// (`ssh`, `scp`, `sftp`, `rsync`). Best-effort: it only needs the host (and
+/// optionally the user) to match a bookmark; the remote command, the paths and
+/// most options are ignored. Port is parsed where cheap but is not used for
+/// matching.
 enum SSHCommandParser {
     struct Target: Equatable {
         var host: String
@@ -18,7 +20,7 @@ enum SSHCommandParser {
         var port: Int?
     }
 
-    /// OpenSSH options that consume a following argument.
+    /// OpenSSH `ssh` options that consume a following argument.
     private static let optionsWithArg: Set<Character> =
         ["B", "b", "c", "D", "E", "e", "F", "I", "i", "J", "L", "l", "m", "O", "o", "p", "Q", "R", "S", "W", "w"]
 
@@ -27,10 +29,20 @@ enum SSHCommandParser {
             .split(whereSeparator: { $0 == " " || $0 == "\t" })
             .map(String.init)
         guard let first = tokens.first else { return nil }
-        // Accept `ssh` or `/usr/bin/ssh`, but not scp/sftp/others.
+        // Match on the command's basename, so `/usr/bin/ssh` works too.
         let cmdName = first.split(separator: "/").last.map(String.init) ?? first
-        guard cmdName == "ssh" else { return nil }
+        switch cmdName {
+        case "ssh":
+            return parseSSH(tokens)
+        case "scp", "sftp", "rsync":
+            return parseCopy(tokens, command: cmdName)
+        default:
+            return nil
+        }
+    }
 
+    /// `ssh [options] [user@]host [remote command]` — port via `-p`.
+    private static func parseSSH(_ tokens: [String]) -> Target? {
         var username: String?
         var port: Int?
         var host: String?
@@ -86,6 +98,131 @@ enum SSHCommandParser {
         }
         guard !dest.isEmpty else { return nil }
         return Target(host: dest, username: username, port: port)
+    }
+
+    /// `scp`/`sftp`/`rsync`: find the first remote operand. scp and rsync remotes
+    /// look like `[user@]host:path`; sftp also accepts a bare `[user@]host`. scp
+    /// and sftp carry the port in `-P`, rsync inside `-e`/`--rsh` — we only need
+    /// to consume those so their values are not mistaken for the host.
+    private static func parseCopy(_ tokens: [String], command: String) -> Target? {
+        let shortArgOpts: Set<Character>
+        let longArgOpts: Set<String>
+        switch command {
+        case "scp":
+            shortArgOpts = ["c", "D", "F", "i", "J", "l", "o", "P", "S", "X"]
+            longArgOpts = []
+        case "sftp":
+            shortArgOpts = ["B", "b", "c", "D", "F", "i", "J", "l", "o", "P", "R", "S", "s", "X"]
+            longArgOpts = []
+        default: // rsync
+            shortArgOpts = ["e", "T", "M", "B", "f"]
+            longArgOpts = ["--rsh", "--rsync-path", "--port", "--password-file",
+                           "--address", "--sockopts", "--out-format", "--log-file",
+                           "--bwlimit", "--timeout", "--contimeout", "--modify-window",
+                           "--compare-dest", "--copy-dest", "--link-dest", "--chmod",
+                           "--chown", "--include", "--exclude", "--include-from",
+                           "--exclude-from", "--files-from", "--filter"]
+        }
+
+        // Collect positional operands, skipping options and the arguments they take.
+        var positionals: [String] = []
+        var i = 1
+        while i < tokens.count {
+            let tok = tokens[i]
+            if tok == "--" {
+                positionals.append(contentsOf: tokens[(i + 1)...])
+                break
+            }
+            if tok.hasPrefix("--") {
+                // `--opt=value` is self-contained; `--opt value` consumes the next.
+                if !tok.contains("="), longArgOpts.contains(tok), i + 1 < tokens.count {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
+            if tok.hasPrefix("-"), tok.count >= 2 {
+                let flag = tok[tok.index(tok.startIndex, offsetBy: 1)]
+                if shortArgOpts.contains(flag) {
+                    let attached = String(tok.dropFirst(2))
+                    if attached.isEmpty, i + 1 < tokens.count { i += 1 }
+                }
+                i += 1
+                continue
+            }
+            positionals.append(tok)
+            i += 1
+        }
+
+        let requireColon = (command != "sftp")
+        for operand in positionals {
+            if let target = remoteOperand(operand, requireColon: requireColon) {
+                return target
+            }
+        }
+        return nil
+    }
+
+    /// Parse one operand into a remote `Target`, or nil if it is a local path.
+    /// Accepts `scheme://[user@]host[:port]/path` URIs and the `[user@]host:path`
+    /// form, with `[ipv6]` literals and rsync `host::module`.
+    private static func remoteOperand(_ operand: String, requireColon: Bool) -> Target? {
+        var s = operand
+
+        // URI form: scheme://[user@]host[:port]/path
+        if let scheme = s.range(of: "://") {
+            s = String(s[scheme.upperBound...])
+            if let slash = s.firstIndex(of: "/") { s = String(s[..<slash]) }
+            var user: String?
+            if let at = s.lastIndex(of: "@") {
+                user = String(s[..<at]); s = String(s[s.index(after: at)...])
+            }
+            let (host, port) = splitHostPort(s)
+            guard !host.isEmpty, user?.isEmpty != true else { return nil }
+            return Target(host: host, username: user, port: port)
+        }
+
+        // [user@]host:path form.
+        var username: String?
+        if let at = s.firstIndex(of: "@") {
+            username = String(s[..<at])
+            s = String(s[s.index(after: at)...])
+        }
+
+        var host = s
+        var hasColon = false
+        if s.hasPrefix("[") {
+            guard let close = s.firstIndex(of: "]") else { return nil }   // IPv6 literal
+            host = String(s[s.index(after: s.startIndex)..<close])
+            let after = s.index(after: close)
+            hasColon = after < s.endIndex && s[after] == ":"
+        } else if let colon = s.firstIndex(of: ":") {
+            host = String(s[..<colon])
+            hasColon = true
+        }
+
+        if requireColon, !hasColon { return nil }   // bare local path, not a remote
+        guard !host.isEmpty, username?.isEmpty != true else { return nil }
+        return Target(host: host, username: username, port: nil)
+    }
+
+    /// Split a non-bracketed `host` or `host:port`, or a `[ipv6]`/`[ipv6]:port`.
+    private static func splitHostPort(_ s: String) -> (host: String, port: Int?) {
+        if s.hasPrefix("["), let close = s.firstIndex(of: "]") {
+            let host = String(s[s.index(after: s.startIndex)..<close])
+            let after = s.index(after: close)
+            if after < s.endIndex, s[after] == ":",
+               let p = Int(s[s.index(after: after)...]) {
+                return (host, p)
+            }
+            return (host, nil)
+        }
+        if let colon = s.lastIndex(of: ":"), s.index(after: colon) != s.endIndex,
+           s[s.index(after: colon)...].allSatisfy(\.isNumber) {
+            return (String(s[..<colon]), Int(s[s.index(after: colon)...]))
+        }
+        return (s, nil)
     }
 }
 
