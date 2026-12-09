@@ -189,7 +189,7 @@ class TerminalContainerView: NSView {
 
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = !textWrap
-        scrollView.autohidesScrollers = true
+        scrollView.autohidesScrollers = false
         scrollView.drawsBackground = true
         scrollView.backgroundColor = drawView.bgColor
         scrollView.documentView = drawView
