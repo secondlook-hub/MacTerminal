@@ -135,6 +135,9 @@ class TerminalContainerView: NSView {
     let terminal: PseudoTerminal
     var lastCols = 0
     var lastRows = 0
+    /// Last-seen alternate-screen state, so entering/leaving a full-screen app
+    /// re-runs layout: the timestamp gutter's reserved width changes with it.
+    private var lastAltScreen = false
     /// Reported column count in no-wrap mode. Large enough that real-world lines
     /// (wide tables, long paths) almost never wrap, but far below the old 10000:
     /// every grid/scrollback row allocates this many Cells, and a fresh blank row
@@ -362,6 +365,13 @@ class TerminalContainerView: NSView {
         // the visible state is always brought current at that point.
         guard window != nil, !isHiddenOrHasHiddenAncestor else { return }
 
+        // Entering/leaving a full-screen app changes the timestamp gutter's
+        // reserved width, so recompute cols (and resize the app) right away.
+        if screen.isAltScreen != lastAltScreen {
+            lastCols = 0; lastRows = 0
+            layout()
+        }
+
         let now = CACurrentMediaTime()
         let elapsed = now - lastRefreshAt
         if elapsed < Self.minRefreshInterval {
@@ -415,9 +425,14 @@ class TerminalContainerView: NSView {
         guard bounds.width > 0, bounds.height > 0 else { return }
 
         let availableHeight = bounds.height - Self.statusBarHeight
+        // The timestamp gutter is scrollback-only: a full-screen app owns every
+        // column, so don't steal width from it (or it ends up with an empty strip
+        // where its right-edge scrollbar should reach).
+        let tsReserve = screen.isAltScreen ? 0 : drawView.timestampWidth
+        lastAltScreen = screen.isAltScreen
         let cols: Int
         if textWrap {
-            let availableWidth = bounds.width - drawView.paddingLeft - drawView.timestampWidth
+            let availableWidth = bounds.width - drawView.paddingLeft - tsReserve
             cols = max(Int(availableWidth / drawView.cellWidth), 20)
         } else {
             cols = Self.noWrapCols
@@ -1013,7 +1028,62 @@ class TerminalDrawView: NSView, NSUserInterfaceValidations {
             applyFontSize(newSize)
             return
         }
+        // When a full-screen app has mouse reporting on, the wheel scrolls *its*
+        // content (and reveals its own scrollbar), exactly as in Terminal.app. The
+        // alternate screen has no native scrollback to scroll anyway, so without
+        // this the wheel does nothing there.
+        if let screen = screen, screen.mouseReportingEnabled {
+            forwardWheel(event, screen: screen)
+            return
+        }
         super.scrollWheel(with: event)
+    }
+
+    /// Accumulated precise-scroll delta, so a trackpad's many small deltas still
+    /// add up to whole wheel "notches" sent to the app.
+    private var scrollAccum: CGFloat = 0
+
+    private func forwardWheel(_ event: NSEvent, screen: TerminalScreen) {
+        let dy = event.scrollingDeltaY
+        if dy == 0 { return }
+        // Precise deltas (trackpad) are in points; coarse deltas (mouse wheel) are
+        // already in lines. Convert both to a count of line-steps.
+        let step: CGFloat = event.hasPreciseScrollingDeltas ? cellHeight : 1
+        scrollAccum += dy
+        var guardCount = 0
+        while abs(scrollAccum) >= step && guardCount < 64 {
+            let up = scrollAccum > 0
+            scrollAccum -= up ? step : -step
+            // Wheel up = button 64, wheel down = button 65 (xterm).
+            sendMouseEvent(button: up ? 64 : 65, pressed: true, event: event, screen: screen)
+            guardCount += 1
+        }
+    }
+
+    /// Encode and send one mouse event to the app in the format it asked for
+    /// (SGR 1006 when enabled, else legacy X10). Coordinates are 1-based and
+    /// relative to the visible screen, as xterm specifies.
+    private func sendMouseEvent(button: Int, pressed: Bool, event: NSEvent,
+                                screen: TerminalScreen, motion: Bool = false) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let (docRow, col0) = pointToCell(pt)
+        let gridRow = max(0, min(docRow - screen.scrollback.count, max(screen.rows - 1, 0)))
+        let col = col0 + 1
+        let row = gridRow + 1
+        var b = button
+        if motion { b += 32 }
+        let seq: String
+        if screen.mouseSGR {
+            seq = "\u{1b}[<\(b);\(col);\(row)\(pressed ? "M" : "m")"
+        } else {
+            // Legacy encoding: a release reports button 3; values are byte-clamped.
+            let cb = pressed ? b : 3
+            let bc = UInt8(min(cb + 32, 255))
+            let cc = UInt8(min(col + 32, 255))
+            let rc = UInt8(min(row + 32, 255))
+            seq = "\u{1b}[M" + String(UnicodeScalar(bc)) + String(UnicodeScalar(cc)) + String(UnicodeScalar(rc))
+        }
+        terminal?.write(seq)
     }
 
     @objc func increaseFontSize(_ sender: Any?) {
@@ -1225,8 +1295,12 @@ class TerminalDrawView: NSView, NSUserInterfaceValidations {
         // answered in O(1) by the screen's maintained prefix counter; only the
         // (≤ rows) grid portion is scanned, so this no longer costs O(scrollback)
         // every frame when line numbers / timestamps are shown.
+        // Gutters annotate scrollback lines; a full-screen app owns the whole
+        // grid, so drawing them would paint over its content and right-edge
+        // scrollbar. Suppress both while the alternate screen is active.
+        let showGutters = !screen.isAltScreen
         var logicalLine = 0
-        if showLineNumber || showTimestamp {
+        if (showLineNumber || showTimestamp) && showGutters {
             let sbPortion = min(firstLine, sbCount)
             logicalLine = screen.logicalLineCount(beforeScrollbackIndex: sbPortion)
             if firstLine > sbCount {
@@ -1341,7 +1415,7 @@ class TerminalDrawView: NSView, NSUserInterfaceValidations {
             }
 
             // Draw line number on the left side (last line of group, non-empty only)
-            if showLineNumber && isLastOfGroup && hasContent {
+            if showLineNumber && showGutters && isLastOfGroup && hasContent {
                 let ln = gutterText("\(logicalLine)")
                 let lnX = Self.basePaddingLeft + lineNumberWidth - ln.width - 4
                 let lnY = y + (cellHeight - gutterFont.pointSize) / 2 - 1
@@ -1351,7 +1425,7 @@ class TerminalDrawView: NSView, NSUserInterfaceValidations {
             }
 
             // Draw timestamp on the right side (last line of group, non-empty only)
-            if showTimestamp && isLastOfGroup && hasContent {
+            if showTimestamp && showGutters && isLastOfGroup && hasContent {
                 let ts: Date
                 if lineIdx < sbCount {
                     ts = lineIdx < screen.scrollbackTimestamps.count
@@ -1760,6 +1834,12 @@ class TerminalDrawView: NSView, NSUserInterfaceValidations {
     }
 
     // MARK: - Mouse
+
+    // Mouse button/drag is always native selection & copy here — even while a
+    // full-screen app (codex, opencode…) has mouse reporting on — so the user can
+    // drag-select and copy whatever text is on screen. Only the wheel is forwarded
+    // to the app (see scrollWheel), which is what brings scrolled-off text into
+    // view to be selected.
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)

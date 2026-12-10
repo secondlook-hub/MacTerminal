@@ -106,7 +106,24 @@ class TerminalScreen {
     var bracketedPasteMode = false
     var insertMode = false
 
+    // Mouse reporting (xterm). Set by DECSET 1000/1002/1003 (what to report) and
+    // 1006 (SGR encoding). Full-screen TUIs such as codex / opencode turn this on
+    // and rely on wheel/click events to scroll and drive their own UI — including
+    // the scrollbar they draw on the right edge. Without forwarding these events
+    // the app never scrolls, so that scrollbar never appears (it does in Terminal
+    // .app, which forwards mouse events). The view reads these to decide whether a
+    // mouse event goes to the app instead of native selection.
+    enum MouseTracking { case off, normal, buttonEvent, anyEvent }
+    var mouseTracking: MouseTracking = .off
+    var mouseSGR = false
+    var mouseReportingEnabled: Bool { mouseTracking != .off }
+
     // Alternate screen buffer
+    /// True while a full-screen app (vim, htop, codex, opencode…) holds the
+    /// alternate screen. The view suppresses the scrollback-only timestamp /
+    /// line-number gutters here: those would paint over the app's own rightmost
+    /// columns — including the scrollbar it draws there.
+    var isAltScreen: Bool { savedMainGrid != nil }
     private var savedMainGrid: [[Cell]]?
     private var savedMainScrollback: [[Cell]]?
     private var savedMainGridTimestamps: [Date]?
@@ -749,12 +766,16 @@ class TerminalScreen {
             case 25:   showCursor = enable
             case 47, 1047:
                 if enable { enterAltScreen() } else { exitAltScreen() }
-            case 1000, 1002, 1003:
-                break // Mouse tracking modes — accept silently
+            case 1000:
+                mouseTracking = enable ? .normal : .off
+            case 1002:
+                mouseTracking = enable ? .buttonEvent : .off
+            case 1003:
+                mouseTracking = enable ? .anyEvent : .off
             case 1004:
                 break // Focus events — accept silently
             case 1006:
-                break // SGR mouse mode — accept silently
+                mouseSGR = enable
             case 1049:
                 if enable {
                     savedCursorRow = cursorRow; savedCursorCol = cursorCol
