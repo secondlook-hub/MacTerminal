@@ -1,5 +1,22 @@
 import Foundation
 
+/// A process-wide clipboard for SFTP copy/paste. Holds the source session and the
+/// files that were copied, so a later paste (into the same server, another remote
+/// directory, or a different server's tab) knows where to read them from.
+@MainActor
+final class SFTPClipboard {
+    static let shared = SFTPClipboard()
+    private(set) weak var sourceService: SFTPService?
+    private(set) var files: [RemoteFile] = []
+
+    var isEmpty: Bool { sourceService == nil || files.isEmpty }
+
+    func set(_ files: [RemoteFile], from service: SFTPService) {
+        self.files = files
+        self.sourceService = service
+    }
+}
+
 /// View model backing the SFTP browser panel (MobaXterm-style single-directory
 /// view). Bound to the active tab's SFTP session; shows the contents of one
 /// remote directory at a time and navigates in place rather than building a tree.
@@ -161,7 +178,7 @@ final class SFTPBrowserModel: ObservableObject {
     func download(_ file: RemoteFile, to local: URL) {
         guard let svc = service else { return }
         Task {
-            do { try await svc.download(remote: file.path, to: local) }
+            do { try await svc.download(remote: file.path, to: local, recursive: file.isDirectory) }
             catch { errorMessage = error.localizedDescription }
         }
     }
@@ -171,7 +188,8 @@ final class SFTPBrowserModel: ObservableObject {
         Task {
             for url in locals {
                 let remote = SFTPService.joinPath(remoteDir, url.lastPathComponent)
-                do { try await svc.upload(local: url, to: remote) }
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                do { try await svc.upload(local: url, to: remote, recursive: isDir) }
                 catch { errorMessage = error.localizedDescription }
             }
             await load(svc, currentPath)
@@ -215,5 +233,70 @@ final class SFTPBrowserModel: ObservableObject {
 
     func selectedFiles() -> [RemoteFile] {
         entries.filter { selection.contains($0.path) }
+    }
+
+    // MARK: - Copy / paste
+
+    /// True when there is something on the SFTP clipboard to paste here.
+    var canPaste: Bool { service != nil && !SFTPClipboard.shared.isEmpty }
+
+    /// Copy the current selection to the SFTP clipboard for a later paste.
+    func copySelection() {
+        guard let svc = service else { return }
+        let files = selectedFiles()
+        guard !files.isEmpty else { return }
+        SFTPClipboard.shared.set(files, from: svc)
+    }
+
+    /// Paste the clipboard's files into the current directory. Works within one
+    /// server, across directories, or between two servers' tabs: each file is
+    /// staged through a temporary local copy (download from source, upload to
+    /// destination), which also covers the plain same-session copy case.
+    func paste() {
+        let clip = SFTPClipboard.shared
+        guard let dst = service, let src = clip.sourceService, !clip.files.isEmpty else { return }
+        let files = clip.files
+        let destDir = currentPath
+        Task {
+            loading = true
+            let base = FileManager.default.temporaryDirectory
+                .appendingPathComponent("MacTerminal-SFTP-Paste", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+                for file in files {
+                    var remoteDest = SFTPService.joinPath(destDir, file.name)
+                    // Pasting into the same directory would overwrite the source;
+                    // give the copy a distinct name instead.
+                    if src === dst, remoteDest == file.path {
+                        remoteDest = SFTPService.joinPath(destDir, Self.copyName(file.name))
+                    }
+                    let staged = base.appendingPathComponent(file.name)
+                    try await src.download(remote: file.path, to: staged, recursive: file.isDirectory)
+                    try await dst.upload(local: staged, to: remoteDest, recursive: file.isDirectory)
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            try? FileManager.default.removeItem(at: base)
+            await load(dst, destDir)
+        }
+    }
+
+    /// "report.txt" -> "report copy.txt", "notes" -> "notes copy".
+    private static func copyName(_ name: String) -> String {
+        let ns = name as NSString
+        let ext = ns.pathExtension
+        guard !ext.isEmpty else { return "\(name) copy" }
+        return "\(ns.deletingPathExtension) copy.\(ext)"
+    }
+
+    // MARK: - Drag-out support
+
+    /// Download `file` (recursively for a directory) straight to `url`, for an
+    /// `NSFilePromiseProvider` fulfilling a drag to Finder.
+    func writePromise(_ file: RemoteFile, to url: URL) async throws {
+        guard let svc = service else { throw SFTPError.notConnected }
+        try await svc.download(remote: file.path, to: url, recursive: file.isDirectory)
     }
 }

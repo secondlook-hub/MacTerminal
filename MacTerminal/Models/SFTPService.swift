@@ -100,13 +100,15 @@ final class SFTPService {
         return Self.parseListing(out, parent: path)
     }
 
-    func download(remote: String, to local: URL) async throws {
-        let out = try await run("get \(Self.quote(remote)) \(Self.quote(local.path))")
+    func download(remote: String, to local: URL, recursive: Bool = false) async throws {
+        let flag = recursive ? "-r " : ""
+        let out = try await run("get \(flag)\(Self.quote(remote)) \(Self.quote(local.path))")
         try Self.checkForError(out)
     }
 
-    func upload(local: URL, to remote: String) async throws {
-        let out = try await run("put \(Self.quote(local.path)) \(Self.quote(remote))")
+    func upload(local: URL, to remote: String, recursive: Bool = false) async throws {
+        let flag = recursive ? "-r " : ""
+        let out = try await run("put \(flag)\(Self.quote(local.path)) \(Self.quote(remote))")
         try Self.checkForError(out)
     }
 
